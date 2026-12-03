@@ -27,6 +27,8 @@ export interface Ticket {
   drawAt: string;
   cutoffMinutes: number;
   wonPrize: number;
+  /** Número ganador del sorteo. `null` si aún no se ejecutó. */
+  winningNumber: string | null;
   isPaid: boolean;
   paidAt: string | null;
   lines: TicketLine[];
