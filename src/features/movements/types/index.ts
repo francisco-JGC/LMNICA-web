@@ -1,5 +1,4 @@
 export const MovementType = {
-  EXPENSE: 'expense',
   DEPOSIT: 'deposit',
   WITHDRAWAL: 'withdrawal',
   OPENING: 'opening',
@@ -48,8 +47,9 @@ export interface MovementsBalanceRow {
   wonPrize: number;
   deposits: number;
   withdrawals: number;
-  expenses: number;
-  /** net = billed - wonPrize + deposits - withdrawals - expenses */
+  /** Signed sum of adjustments (positive adds to net, negative subtracts). */
+  adjustments: number;
+  /** net = billed - wonPrize - deposits + withdrawals + adjustments */
   net: number;
 }
 
@@ -57,11 +57,11 @@ export interface MovementsBalanceParams {
   salePointId?: string;
   /** Multi-sucursal (se serializa como CSV al backend). */
   salePointIds?: string[];
+  gameId?: string;
+  /** "HH:MM" wall-clock en zona Managua. */
+  drawTime?: string;
   from?: string;
   to?: string;
-  gameId?: string;
-  /** "HH:MM" hora Managua. */
-  drawTime?: string;
 }
 
 export interface MovementsBalanceResponse {
@@ -89,6 +89,7 @@ export interface UpdateMovementPayload {
   type?: MovementType;
   amount?: number;
   description?: string;
+  /** ISO 8601. Optional — omit to keep the existing date. */
   occurredAt?: string;
 }
 
@@ -145,6 +146,7 @@ export interface BranchFlowParams {
   to?: string;
   gameId?: string;
   sellerId?: string;
+  /** ISO 8601 — exact draw_at timestamp to filter tickets. */
   drawAt?: string;
 }
 

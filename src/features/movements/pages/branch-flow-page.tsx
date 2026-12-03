@@ -25,6 +25,12 @@ import type { SalesByNumberRow } from '@/features/sales-by-number/types';
 
 const MANAGUA_OFFSET = '-06:00';
 
+
+/**
+ * Devuelve los horarios únicos del juego (e.g. "11:00", "15:00", "18:00",
+ * "21:00"). No depende del rango de fechas — el filtro de fecha ya acota
+ * el resultado; aquí solo mostramos qué sorteos existen.
+ */
 function generateDrawOptions(
   schedules: DrawSchedule[],
 ): Array<{ value: string; label: string }> {
@@ -37,7 +43,8 @@ function generateDrawOptions(
   for (const s of active) {
     if (seen.has(s.drawTime)) continue;
     seen.add(s.drawTime);
-    options.push({ value: s.drawTime, label: formatDrawTimeLabel(s.drawTime) });
+    const label = formatDrawTimeLabel(s.drawTime);
+    options.push({ value: s.drawTime, label });
   }
 
   return options.sort((a, b) => a.value.localeCompare(b.value));
@@ -92,6 +99,9 @@ export function BranchFlowPage() {
 
   const { data, isLoading, isFetching, error } = useSalesByNumber(params);
 
+  // Cuando no hay sucursal seleccionada, el backend devuelve una fila por
+  // (sucursal × número). Las agrupamos para mostrar una sola fila por número
+  // con el total sumado de todas las sucursales.
   const items = useMemo(() => {
     const rows = data?.items ?? [];
     const byGameThenLabel = (a: SalesByNumberRow, b: SalesByNumberRow) =>
@@ -99,10 +109,14 @@ export function BranchFlowPage() {
       a.label.localeCompare(b.label, 'es', { numeric: true });
 
     if (salePointId) {
+      // Filtramos en frontend también porque el endpoint devuelve todas
+      // las sucursales sin importar el filtro enviado.
       return rows
         .filter((r) => r.salePointId === salePointId)
         .sort(byGameThenLabel);
     }
+    // Todas las sucursales: agrupar por juego + número,
+    // sumando el total de todas las sucursales.
     const map = new Map<string, SalesByNumberRow>();
     for (const row of rows) {
       const key = `${row.gameId}::${row.label}`;
@@ -129,6 +143,16 @@ export function BranchFlowPage() {
     setGameId(id);
     setDrawTime('');
   }
+
+  function handleFromChange(val: string) {
+    setFrom(val);
+  }
+
+  function handleToChange(val: string) {
+    setTo(val);
+  }
+
+  const ready = true;
 
   return (
     <div className="space-y-6">
@@ -158,7 +182,9 @@ export function BranchFlowPage() {
         </div>
       </header>
 
+      {/* Filtros */}
       <div className="grid gap-3 rounded-2xl border border-border bg-card p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        {/* Fila 1: Sucursal, Desde, Hasta */}
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Sucursal">
             <Select
@@ -179,7 +205,7 @@ export function BranchFlowPage() {
                 type="date"
                 value={from}
                 max={to}
-                onChange={(e) => setFrom(e.target.value)}
+                onChange={(e) => handleFromChange(e.target.value)}
                 className={cn(inputClass, 'pl-9')}
               />
             </div>
@@ -191,13 +217,14 @@ export function BranchFlowPage() {
                 type="date"
                 value={to}
                 min={from}
-                onChange={(e) => setTo(e.target.value)}
+                onChange={(e) => handleToChange(e.target.value)}
                 className={cn(inputClass, 'pl-9')}
               />
             </div>
           </Field>
         </div>
 
+        {/* Fila 2: Juego, Sorteo, Vendedor */}
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Juego">
             <Select
@@ -205,10 +232,9 @@ export function BranchFlowPage() {
               onChange={handleGameChange}
               leadingIcon={<Dices className="size-4" />}
               placeholder="Todos los juegos"
-              options={[
-                { value: '', label: 'Todos los juegos' },
-                ...(games?.map((g) => ({ value: g.id, label: g.name })) ?? []),
-              ]}
+              options={
+                games?.map((g) => ({ value: g.id, label: g.name })) ?? []
+              }
             />
           </Field>
           <Field label="Sorteo">
@@ -236,19 +262,22 @@ export function BranchFlowPage() {
         </div>
       </div>
 
-      {error && (
+      {/* Error */}
+      {ready && error && (
         <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
           No se pudo cargar los datos: {error.message}
         </div>
       )}
 
-      {!error && items.length > 0 && (
-        <div className="max-w-xs">
-          <MiniStat label="Total General" value={grandTotal} />
+      {/* Badge resumen */}
+      {ready && !error && items.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-1 max-w-xs">
+          <MiniStat label="Total General" value={grandTotal} tone="emerald" />
         </div>
       )}
 
-      {!error && (
+      {/* Tabla */}
+      {ready && !error && (
         <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
           <div className="relative overflow-x-auto">
             <table
@@ -257,7 +286,7 @@ export function BranchFlowPage() {
                 isFetching && items.length > 0 && 'opacity-50',
               )}
             >
-              <thead className="bg-muted/30 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+              <thead className="bg-slate-50/70 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
                 <tr>
                   <th className="px-4 py-3">Número de Apuesta</th>
                   <th className="px-4 py-3">Juego</th>
@@ -281,10 +310,7 @@ export function BranchFlowPage() {
                   </tr>
                 ) : (
                   items.map((row) => (
-                    <tr
-                      key={`${row.gameId}-${row.label}`}
-                      className="hover:bg-muted/10"
-                    >
+                    <tr key={`${row.gameId}-${row.label}`} className="hover:bg-slate-50/60">
                       <td className="px-4 py-3 font-semibold tabular-nums">
                         {row.label}
                       </td>
@@ -305,11 +331,8 @@ export function BranchFlowPage() {
               </tbody>
               {items.length > 0 && (
                 <tfoot>
-                  <tr className="border-t-2 border-border bg-muted/30">
-                    <td
-                      className="px-4 py-3 text-xs font-bold uppercase tracking-wide text-muted-foreground"
-                      colSpan={salePointId ? 3 : 2}
-                    >
+                  <tr className="border-t-2 border-border bg-slate-50/70">
+                    <td className="px-4 py-3 text-xs font-bold uppercase tracking-wide text-muted-foreground" colSpan={salePointId ? 3 : 2}>
                       Total ({items.length} número{items.length !== 1 ? 's' : ''})
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums text-base font-black text-emerald-800">
@@ -340,13 +363,22 @@ function SkeletonRow({ cols = 3 }: { cols?: number }) {
   );
 }
 
-function MiniStat({ label, value }: { label: string; value: number }) {
+function MiniStat({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number;
+  tone: 'emerald' | 'rose';
+}) {
+  const valueColor = tone === 'emerald' ? 'text-emerald-800' : 'text-rose-800';
   return (
     <div className="rounded-xl border border-border bg-card p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
       <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
         {label}
       </div>
-      <div className="mt-1 text-xl font-black tabular-nums text-emerald-800">
+      <div className={cn('mt-1 text-xl font-black tabular-nums', valueColor)}>
         {formatCurrency(value)}
       </div>
     </div>

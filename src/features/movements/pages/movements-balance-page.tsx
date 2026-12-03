@@ -25,8 +25,8 @@ import { useMovements } from '@/features/movements/hooks/use-movements';
 import { useMovementsBalance } from '@/features/movements/hooks/use-movements-balance';
 import { useSellerMovementsBalance } from '@/features/movements/hooks/use-seller-movements-balance';
 import { MovementType } from '@/features/movements/types';
+import { useGames, useGameSchedules } from '@/features/games/hooks/use-games';
 import { useSellerReport } from '@/features/reports/hooks/use-seller-report';
-import { useGameSchedules, useGames } from '@/features/games/hooks/use-games';
 import { useSalePoints } from '@/features/sale-points/hooks/use-sale-points';
 import { cn } from '@/shared/lib/cn';
 import { endOfDayParam, formatCurrency, formatDrawTimeLabel } from '@/shared/lib/format';
@@ -85,7 +85,7 @@ export function MovementsBalancePage() {
   const [to, setTo] = useState(isoDate(new Date()));
   const [showSalary, setShowSalary] = useState(false);
 
-  const { data: games } = useGames(true);
+  const { data: games } = useGames();
   const { data: schedules } = useGameSchedules(gameId || null);
 
   const drawOptions = useMemo(
@@ -283,6 +283,7 @@ function FiltersBar({
 }) {
   return (
     <div className="grid gap-3 rounded-2xl border border-border bg-card p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      {/* Fila 1: Sucursales, Vendedor, Desde, Hasta */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Field label="Sucursales">
           <MultiSelect
@@ -316,6 +317,7 @@ function FiltersBar({
           <DateField value={to} min={from} onChange={onToChange} />
         </Field>
       </div>
+      {/* Fila 2: Juego y Sorteo */}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Juego">
           <Select
@@ -332,8 +334,8 @@ function FiltersBar({
             onChange={onDrawTimeChange}
             leadingIcon={<Clock className="size-4" />}
             placeholder={gameId ? 'Todos los sorteos' : 'Selecciona un juego primero'}
-            disabled={!gameId}
             options={drawOptions}
+            disabled={!gameId}
           />
         </Field>
       </div>
@@ -409,6 +411,76 @@ function BranchCards({
   );
 }
 
+const BRANCH_MOVEMENT_LABEL: Record<string, string> = {
+  [MovementType.DEPOSIT]: 'Cobro',
+  [MovementType.WITHDRAWAL]: 'Ajuste de premio',
+  [MovementType.ADJUSTMENT]: 'Ajuste',
+  [MovementType.OPENING]: 'Apertura',
+  [MovementType.CLOSING]: 'Cierre',
+};
+
+function BranchMovementsSection({
+  salePointId,
+  from,
+  to,
+}: {
+  salePointId?: string;
+  from?: string;
+  to?: string;
+}) {
+  const { data, isLoading } = useMovements({ salePointId, from, to, page: 1, limit: 100 });
+  const items = data?.items ?? [];
+
+  if (isLoading) {
+    return (
+      <div className="mt-3 space-y-1.5">
+        {Array.from({ length: 3 }).map((_, i) => (
+          <div key={i} className="h-8 animate-pulse rounded-lg bg-muted" />
+        ))}
+      </div>
+    );
+  }
+  if (items.length === 0) {
+    return (
+      <p className="mt-3 text-center text-[11px] text-muted-foreground">
+        Sin movimientos en este período
+      </p>
+    );
+  }
+  return (
+    <ul className="mt-3 divide-y divide-border/50 overflow-hidden rounded-xl border border-border/60">
+      {items.map((m) => {
+        const label = BRANCH_MOVEMENT_LABEL[m.type] ?? m.type;
+        const isDeposit = m.type === MovementType.DEPOSIT;
+        const isWithdrawal = m.type === MovementType.WITHDRAWAL;
+        // Cobros (deposit) restan el restante → rojo/−. Ajuste de premio (withdrawal) suma → verde/+.
+        const amountColor = isDeposit ? 'text-rose-700' : isWithdrawal ? 'text-emerald-700' : 'text-foreground';
+        const badgeClass = isDeposit
+          ? 'bg-rose-50 text-rose-700 ring-rose-500/20'
+          : isWithdrawal
+            ? 'bg-emerald-50 text-emerald-700 ring-emerald-500/20'
+            : 'bg-slate-50 text-slate-700 ring-slate-500/20';
+        const sign = isDeposit ? '−' : isWithdrawal ? '+' : '';
+        const who = m.sellerName ?? null;
+        return (
+          <li key={m.id} className="flex items-center gap-3 bg-background/60 px-3 py-2.5 text-xs">
+            <span className={cn('shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ring-1 ring-inset', badgeClass)}>
+              {label}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-muted-foreground">
+              {who && <span className="mr-1 font-semibold text-foreground">{who}</span>}
+              {m.description || <span className="italic opacity-50">Sin descripción</span>}
+            </span>
+            <span className={cn('shrink-0 tabular-nums font-bold', amountColor)}>
+              {sign}{formatCurrency(m.amount)}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function BranchSummaryCard({
   rows,
   showSalary,
@@ -421,29 +493,30 @@ function BranchSummaryCard({
   to?: string;
 }) {
   const [showHistory, setShowHistory] = useState(false);
+
   const totals = useMemo(() => {
     let billed = 0;
     let wonPrize = 0;
     let deposits = 0;
     let withdrawals = 0;
-    let expenses = 0;
+    let adjustments = 0;
     let partnerSalary = 0;
     let net = 0;
     for (const r of rows) {
-      billed += r.billed;
-      wonPrize += r.wonPrize;
-      deposits += r.deposits;
-      withdrawals += r.withdrawals;
-      expenses += r.expenses;
+      billed += r.billed ?? 0;
+      wonPrize += r.wonPrize ?? 0;
+      deposits += r.deposits ?? 0;
+      withdrawals += r.withdrawals ?? 0;
+      adjustments += r.adjustments ?? 0;
       partnerSalary += r.partnerSalary ?? 0;
-      net += r.net;
+      net += r.net ?? 0;
     }
     return {
       billed,
       wonPrize,
       deposits,
       withdrawals,
-      expenses,
+      adjustments,
       partnerSalary,
       net,
     };
@@ -454,7 +527,7 @@ function BranchSummaryCard({
   // en `row.net`, así que sumamos de vuelta cuando el toggle está en OFF.
   const effectiveNet = showSalary ? totals.net : totals.net + totals.partnerSalary;
   const isPositive = effectiveNet >= 0;
-  const hasMovements = totals.deposits > 0 || totals.withdrawals > 0 || totals.expenses > 0;
+  const hasMovements = totals.deposits > 0 || totals.withdrawals > 0 || totals.adjustments !== 0;
 
   return (
     <article
@@ -491,9 +564,10 @@ function BranchSummaryCard({
         <Stat label="Cobros" value={totals.deposits} tone="rose" hint="Resta el restante" />
         <Stat label="Ajustes de premio" value={totals.withdrawals} tone="emerald" hint="Suma al restante" />
         <Stat
-          label="Gastos"
-          value={totals.expenses}
-          tone="rose"
+          label="Ajustes"
+          value={totals.adjustments}
+          tone={(totals.adjustments ?? 0) >= 0 ? 'emerald' : 'rose'}
+          hint="Correcciones manuales"
           className={showSalary ? undefined : 'col-span-2'}
         />
         {showSalary && (
@@ -506,6 +580,7 @@ function BranchSummaryCard({
         )}
       </dl>
 
+      {/* Historial de movimientos de todas las sucursales */}
       <button
         type="button"
         onClick={() => setShowHistory((v) => !v)}
@@ -552,7 +627,7 @@ function BranchCard({
     ? (row.net ?? 0)
     : (row.net ?? 0) + (row.partnerSalary ?? 0);
   const isPositive = effectiveNet >= 0;
-  const hasMovements = (row.deposits ?? 0) > 0 || (row.withdrawals ?? 0) > 0 || (row.expenses ?? 0) > 0;
+  const hasMovements = (row.deposits ?? 0) > 0 || (row.withdrawals ?? 0) > 0 || (row.adjustments ?? 0) !== 0;
   // Sólo mostramos salario del encargado si hay % configurado en la
   // sucursal — sin % no cobra (mismo criterio que el SellerCard).
   const showManagerSalary =
@@ -598,18 +673,19 @@ function BranchCard({
       <NetBanner value={effectiveNet} />
 
       <dl className="mt-4 grid grid-cols-2 gap-3 text-xs">
-        <Stat label="Facturado" value={row.billed} tone="emerald" />
+        <Stat label="Facturado" value={row.billed ?? 0} tone="emerald" />
         <Stat
           label="Premios ganados"
-          value={row.wonPrize}
+          value={row.wonPrize ?? 0}
           tone="rose"
         />
         <Stat label="Cobros" value={row.deposits ?? 0} tone="rose" hint="Resta el restante" />
         <Stat label="Ajustes de premio" value={row.withdrawals ?? 0} tone="emerald" hint="Suma al restante" />
         <Stat
-          label="Gastos"
-          value={row.expenses}
-          tone="rose"
+          label="Ajustes"
+          value={row.adjustments ?? 0}
+          tone={(row.adjustments ?? 0) >= 0 ? 'emerald' : 'rose'}
+          hint="Correcciones manuales"
           className={showManagerSalary ? undefined : 'col-span-2'}
         />
         {showManagerSalary && (
@@ -627,6 +703,7 @@ function BranchCard({
         )}
       </dl>
 
+      {/* Historial de movimientos de la sucursal */}
       <button
         type="button"
         data-share-hide="true"
@@ -701,80 +778,9 @@ const MOVEMENT_LABEL: Record<string, string> = {
   [MovementType.DEPOSIT]: 'Cobro',
   [MovementType.WITHDRAWAL]: 'Ajuste de premio',
   [MovementType.ADJUSTMENT]: 'Ajuste',
-  [MovementType.EXPENSE]: 'Gasto',
   [MovementType.OPENING]: 'Apertura de caja',
   [MovementType.CLOSING]: 'Cierre de caja',
 };
-
-const BRANCH_MOVEMENT_LABEL: Record<string, string> = {
-  [MovementType.DEPOSIT]: 'Cobro',
-  [MovementType.WITHDRAWAL]: 'Ajuste de premio',
-  [MovementType.ADJUSTMENT]: 'Ajuste',
-  [MovementType.EXPENSE]: 'Gasto',
-  [MovementType.OPENING]: 'Apertura',
-  [MovementType.CLOSING]: 'Cierre',
-};
-
-function BranchMovementsSection({
-  salePointId,
-  from,
-  to,
-}: {
-  salePointId?: string;
-  from?: string;
-  to?: string;
-}) {
-  const { data, isLoading } = useMovements({ salePointId, from, to, page: 1, limit: 100 });
-  const items = data?.items ?? [];
-
-  if (isLoading) {
-    return (
-      <div className="mt-3 space-y-1.5">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <div key={i} className="h-8 animate-pulse rounded-lg bg-muted" />
-        ))}
-      </div>
-    );
-  }
-  if (items.length === 0) {
-    return (
-      <p className="mt-3 text-center text-[11px] text-muted-foreground">
-        Sin movimientos en este período
-      </p>
-    );
-  }
-  return (
-    <ul className="mt-3 divide-y divide-border/50 overflow-hidden rounded-xl border border-border/60">
-      {items.map((m) => {
-        const label = BRANCH_MOVEMENT_LABEL[m.type] ?? m.type;
-        const isDeposit = m.type === MovementType.DEPOSIT;
-        const isWithdrawal = m.type === MovementType.WITHDRAWAL;
-        const amountColor = isDeposit ? 'text-rose-700' : isWithdrawal ? 'text-emerald-700' : 'text-foreground';
-        const badgeClass = isDeposit
-          ? 'bg-rose-50 text-rose-700 ring-rose-500/20'
-          : isWithdrawal
-            ? 'bg-emerald-50 text-emerald-700 ring-emerald-500/20'
-            : 'bg-slate-50 text-slate-700 ring-slate-500/20';
-        const sign = isDeposit ? '−' : isWithdrawal ? '+' : '';
-        const who = m.sellerName ?? null;
-        return (
-          <li key={m.id} className="flex items-center gap-3 bg-background/60 px-3 py-2.5 text-xs">
-            <span className={cn('shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ring-1 ring-inset', badgeClass)}>
-              {label}
-            </span>
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">
-              {who && <span className="mr-1 font-semibold text-foreground">{who}</span>}
-              {m.description || <span className="italic opacity-50">Sin descripción</span>}
-            </span>
-            <span className={cn('shrink-0 tabular-nums font-bold', amountColor)}>
-              {sign}{formatCurrency(m.amount)}
-            </span>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
 
 function MovementsSection({ sellerId, from, to }: { sellerId: string; from?: string; to?: string }) {
   const { data, isLoading } = useMovements({
@@ -813,7 +819,7 @@ function MovementsSection({ sellerId, from, to }: { sellerId: string; from?: str
 
 function MovementItem({ movement }: { movement: Movement }) {
   const label = MOVEMENT_LABEL[movement.type] ?? movement.type;
-  // Desde la perspectiva del vendedor: Cobro (DEPOSIT) resta, Ajuste de premio (WITHDRAWAL) suma.
+  // Desde la perspectiva del vendedor: Cobro (DEPOSIT) resta, Crédito (WITHDRAWAL) suma.
   const isPositive = movement.type === MovementType.WITHDRAWAL;
   const amountClass = isPositive ? 'text-emerald-700' : 'text-rose-700';
   const sign = isPositive ? '+' : '−';

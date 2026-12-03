@@ -18,22 +18,21 @@ import {
   Wallet,
 } from 'lucide-react';
 
-import { listMovements } from '@/features/movements/api/movements.api';
 import { CreateMovementModal } from '@/features/movements/components/create-movement-modal';
 import { EditMovementModal } from '@/features/movements/components/edit-movement-modal';
+import { listMovements } from '@/features/movements/api/movements.api';
 import {
   useDeleteMovement,
   useMovements,
 } from '@/features/movements/hooks/use-movements';
+import { MovementType } from '@/features/movements/types';
 import { downloadXlsx, fmtDate } from '@/shared/lib/export-xlsx';
 import { ExportButton } from '@/shared/ui/export-button';
-import { MovementType } from '@/features/movements/types';
 import { useSalePoints } from '@/features/sale-points/hooks/use-sale-points';
 import { useUsers } from '@/features/users/hooks/use-users';
 import { UserRole } from '@/features/users/types';
 import { cn } from '@/shared/lib/cn';
-import { endOfDayParam } from '@/shared/lib/format';
-import { formatCurrency } from '@/shared/lib/format';
+import { endOfDayParam, formatCurrency } from '@/shared/lib/format';
 import { Select } from '@/shared/ui/select';
 import { TableLoadingOverlay } from '@/shared/ui/table-loading-overlay';
 
@@ -65,11 +64,6 @@ const TYPE_META: Record<
   MovementType,
   { label: string; classes: string; icon: React.ReactNode }
 > = {
-  [MovementType.EXPENSE]: {
-    label: 'Gasto',
-    classes: 'bg-rose-500/10 text-rose-700 ring-rose-500/20',
-    icon: <ArrowDownRight className="size-3" strokeWidth={2.6} />,
-  },
   [MovementType.DEPOSIT]: {
     label: 'Depósito',
     classes: 'bg-emerald-500/10 text-emerald-700 ring-emerald-500/20',
@@ -113,9 +107,8 @@ const SELLER_TYPE_META: Partial<Record<MovementType, { label: string; classes: s
   },
 };
 
-/** Sign shown next to the amount so the reader knows if it adds or subtracts. */
+/** Sign for branch-level movements. */
 const TYPE_SIGN: Record<MovementType, '+' | '-' | ''> = {
-  [MovementType.EXPENSE]: '-',
   [MovementType.DEPOSIT]: '+',
   [MovementType.WITHDRAWAL]: '-',
   [MovementType.OPENING]: '',
@@ -124,12 +117,11 @@ const TYPE_SIGN: Record<MovementType, '+' | '-' | ''> = {
 };
 
 /**
- * Sign for seller-level movements — inverted vs branch:
+ * Sign for seller-level movements. Inverted vs branch:
  * - Cobro (DEPOSIT): admin cobra al vendedor → resta de su saldo → '-'
- * - Ajuste de premio (WITHDRAWAL): admin da crédito al vendedor → suma → '+'
+ * - Crédito (WITHDRAWAL): admin da crédito al vendedor → suma a su saldo → '+'
  */
 const SELLER_TYPE_SIGN: Record<MovementType, '+' | '-' | ''> = {
-  [MovementType.EXPENSE]: '-',
   [MovementType.DEPOSIT]: '-',
   [MovementType.WITHDRAWAL]: '+',
   [MovementType.OPENING]: '',
@@ -193,8 +185,16 @@ export function MovementsPage() {
 
   const deleteMovement = useDeleteMovement();
 
-  const handleExport = async () => {
-    const all = await listMovements({ ...params, page: 1, limit: 5000 });
+  async function handleExport() {
+    const all = await listMovements({
+      salePointId: salePointId || undefined,
+      sellerId: sellerId || undefined,
+      type: (type || undefined) as MovementType | undefined,
+      from: from ? `${from}T00:00:00-06:00` : undefined,
+      to: to ? endOfDayParam(to) : undefined,
+      page: 1,
+      limit: 5000,
+    });
     downloadXlsx('movimientos', [{
       name: 'Movimientos',
       headers: ['Fecha', 'Destino', 'Tipo', 'Es Premio', 'Monto', 'Descripción', 'Creado por'],
@@ -202,7 +202,7 @@ export function MovementsPage() {
         const isSeller = m.sellerId != null;
         const dest = isSeller
           ? (m.sellerName ?? '—')
-          : (salePointById.get(m.salePointId ?? '')?.name ?? '—');
+          : (salePointById.get(m.salePointId ?? '')?.name ?? m.salePointId ?? '—');
         const typeMeta = isSeller
           ? (SELLER_TYPE_META[m.type] ?? TYPE_META[m.type])
           : TYPE_META[m.type];
@@ -217,7 +217,7 @@ export function MovementsPage() {
         ];
       }),
     }]);
-  };
+  }
 
   return (
     <div className="space-y-6">
@@ -284,7 +284,6 @@ export function MovementsPage() {
               placeholder="Todos"
               options={[
                 { value: '', label: 'Todos los tipos' },
-                { value: MovementType.EXPENSE, label: 'Gasto' },
                 { value: MovementType.DEPOSIT, label: 'Depósito / Cobro' },
                 { value: MovementType.WITHDRAWAL, label: 'Retiro / Ajuste de premio' },
                 { value: MovementType.ADJUSTMENT, label: 'Ajuste' },
@@ -471,7 +470,9 @@ function MovementRow({
     isSeller
       ? (SELLER_TYPE_META[movement.type] ?? TYPE_META[movement.type])
       : TYPE_META[movement.type];
-  const sign = isSeller ? SELLER_TYPE_SIGN[movement.type] : TYPE_SIGN[movement.type];
+  const sign = isSeller
+    ? SELLER_TYPE_SIGN[movement.type]
+    : TYPE_SIGN[movement.type];
   const amountColor =
     sign === '+'
       ? 'text-emerald-700'
