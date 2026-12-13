@@ -72,6 +72,19 @@ export function Select<V extends string>({
     };
   }, [open]);
 
+  // GARANTÍA DE CIERRE: si el valor seleccionado cambió, el menú se cierra,
+  // venga de donde venga el cambio.
+  //
+  // `pickOption` y la tecla Enter ya cierran por su cuenta, pero son los
+  // únicos caminos que lo hacen explícitamente. Esto cubre el resto: una
+  // selección programática desde el padre, un `onChange` que remonte el
+  // árbol, o cualquier caso donde el `click` del item no llegue a ejecutar
+  // el cierre. El invariante pasa a ser "el menú nunca sobrevive a un
+  // cambio de valor", en vez de depender de que cada ruta se acuerde.
+  useEffect(() => {
+    setOpen(false);
+  }, [value]);
+
   // Sync the highlighted row with the current value each time the menu opens.
   useEffect(() => {
     if (open) {
