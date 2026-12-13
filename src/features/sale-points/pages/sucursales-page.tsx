@@ -1,5 +1,13 @@
 import { useMemo, useState } from 'react';
-import { Handshake, Loader2, MapPin, Plus, Search, Settings } from 'lucide-react';
+import {
+  Handshake,
+  Loader2,
+  MapPin,
+  Percent,
+  Plus,
+  Search,
+  Settings,
+} from 'lucide-react';
 import { Link } from 'react-router-dom';
 
 import { useSession } from '@/features/auth/hooks/use-session';
@@ -35,7 +43,7 @@ export function SucursalesPage() {
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
-  const [selected, setSelected] = useState<SalePoint | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const session = useSession();
   const isAdmin = session?.user.role === UserRole.ADMIN;
@@ -46,6 +54,19 @@ export function SucursalesPage() {
     includeInactive: isAdmin,
   });
   const toggle = useToggleSalePoint();
+
+  // La sucursal del modal se DERIVA del listado en vez de copiarse al
+  // abrirlo. Antes se guardaba el objeto entero: al editar (p. ej. el % del
+  // encargado) la lista se refrescaba por la invalidación de la mutación,
+  // pero el modal seguía mostrando la copia vieja porque nadie la
+  // actualizaba. Derivarlo hace que ambos lean siempre la misma fuente.
+  //
+  // Se busca en `data` y no en `filtered` a propósito: si el cambio saca a
+  // la sucursal del filtro activo, el modal debe seguir abierto y correcto.
+  const selected =
+    selectedId !== null
+      ? (data?.find((sp) => sp.id === selectedId) ?? null)
+      : null;
 
   // Partners list only makes sense for the admin view (to resolve names
   // for the "Encargado" column). Partners see only their own sucursales,
@@ -145,6 +166,7 @@ export function SucursalesPage() {
                 <th className="px-6 py-3">Sucursal</th>
                 <th className="px-6 py-3">Código</th>
                 {isAdmin && <th className="px-6 py-3">Encargado</th>}
+                <th className="px-6 py-3 text-right">% Encargado</th>
                 <th className="px-6 py-3 text-right">Acceso</th>
                 <th className="w-12 px-2 py-3" aria-label="Configuración" />
                 {/* Config link disponible para admin (todas las secciones)
@@ -159,7 +181,7 @@ export function SucursalesPage() {
               ) : filtered.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={isAdmin ? 5 : 4}
+                    colSpan={isAdmin ? 6 : 5}
                     className="px-6 py-14 text-center text-sm text-muted-foreground"
                   >
                     {search || filter !== 'all'
@@ -187,7 +209,7 @@ export function SucursalesPage() {
                     onToggle={(next) =>
                       toggle.mutate({ id: sp.id, active: next })
                     }
-                    onOpen={() => setSelected(sp)}
+                    onOpen={() => setSelectedId(sp.id)}
                   />
                 ))
               )}
@@ -208,7 +230,7 @@ export function SucursalesPage() {
       )}
       <SalePointDetailsModal
         open={selected !== null}
-        onClose={() => setSelected(null)}
+        onClose={() => setSelectedId(null)}
         salePoint={selected}
       />
     </div>
@@ -271,6 +293,21 @@ function SucursalRow({
           )}
         </td>
       )}
+      {/* Sin gate de rol, igual que en el modal de detalle: un socio ya ve
+          este dato al abrir la sucursal, así que ocultarlo en la lista solo
+          lo obligaría a un clic extra. */}
+      <td className="px-6 py-3.5 text-right">
+        {salePoint.partnerPaymentPercentage === null ? (
+          <span className="text-xs text-muted-foreground/60">
+            Sin configurar
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 text-sm font-semibold tabular-nums text-foreground">
+            <Percent className="size-3.5 shrink-0 text-indigo-600" />
+            {salePoint.partnerPaymentPercentage}%
+          </span>
+        )}
+      </td>
       <td
         className="px-6 py-3.5 text-right"
         onClick={(e) => e.stopPropagation()}
@@ -352,9 +389,9 @@ function Toggle({
 
 function SkeletonRow({ showPartner }: { showPartner: boolean }) {
   // Config column siempre presente (admin ve toda la config, partner solo
-  // la sección de cuotas). Partner: Sucursal + Código + Acceso + Config = 4.
-  // Admin: + Encargado → 5.
-  const cells = showPartner ? 5 : 4;
+  // la sección de cuotas). Partner: Sucursal + Código + % Encargado +
+  // Acceso + Config = 5. Admin: + Encargado → 6.
+  const cells = showPartner ? 6 : 5;
   return (
     <tr>
       {Array.from({ length: cells }).map((_, i) => (
