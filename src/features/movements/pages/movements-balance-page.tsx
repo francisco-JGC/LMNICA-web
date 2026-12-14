@@ -27,7 +27,10 @@ import { useSellerMovementsBalance } from '@/features/movements/hooks/use-seller
 import { MovementType } from '@/features/movements/types';
 import { useGames, useGameSchedules } from '@/features/games/hooks/use-games';
 import { useSellerReport } from '@/features/reports/hooks/use-seller-report';
+import { useSession } from '@/features/auth/hooks/use-session';
 import { useSalePoints } from '@/features/sale-points/hooks/use-sale-points';
+import { useUsers } from '@/features/users/hooks/use-users';
+import { UserRole } from '@/features/users/types';
 import { cn } from '@/shared/lib/cn';
 import { endOfDayParam, formatCurrency, formatDrawTimeLabel } from '@/shared/lib/format';
 import { shareCardImage } from '@/shared/lib/share-whatsapp';
@@ -37,6 +40,7 @@ import { Select } from '@/shared/ui/select';
 import type { DrawSchedule } from '@/features/games/types';
 
 import type { Movement, MovementsBalanceRow, SellerMovementsBalanceRow } from '@/features/movements/types';
+import type { SalePoint } from '@/features/sale-points/types';
 import type { SellerReportRow } from '@/features/reports/types';
 
 function isoDate(d: Date): string {
@@ -75,9 +79,18 @@ function generateDrawOptions(
  * En móvil los cards hacen scroll horizontal (flex-nowrap + overflow-x)
  * para revisar sucursal por sucursal sin abrir una vista distinta.
  */
+/**
+ * UUID nulo. Se manda como `salePointIds` cuando el socio filtrado no tiene
+ * ninguna sucursal: `[]` significaría "todas" y mostraría datos ajenos.
+ * Nunca puede coincidir con una sucursal real.
+ */
+const EMPTY_SCOPE_SENTINEL = '00000000-0000-0000-0000-000000000000';
+
 export function MovementsBalancePage() {
   // Multi-sucursal. `[]` significa "todas las visibles según partner scope".
   const [salePointIds, setSalePointIds] = useState<string[]>([]);
+  /** Filtro por socio — solo admin. '' = sin filtrar por socio. */
+  const [partnerId, setPartnerId] = useState('');
   const [sellerId, setSellerId] = useState('');
   const [gameId, setGameId] = useState('');
   const [drawTime, setDrawTime] = useState('');
@@ -85,6 +98,19 @@ export function MovementsBalancePage() {
   const [to, setTo] = useState(isoDate(new Date()));
   const [showSalary, setShowSalary] = useState(false);
 
+  const session = useSession();
+  const isAdmin = session?.user.role === UserRole.ADMIN;
+
+  // Solo el admin filtra por socio: un socio ya está acotado a lo suyo por
+  // el partner scope del backend, así que el filtro no le aportaría nada y
+  // el endpoint de usuarios además está restringido por rol.
+  const { data: partnersPage } = useUsers({
+    role: UserRole.PARTNER,
+    limit: 100,
+    offset: 0,
+  });
+
+  const { data: salePoints } = useSalePoints();
   const { data: games } = useGames();
   const { data: schedules } = useGameSchedules(gameId || null);
 
@@ -98,15 +124,60 @@ export function MovementsBalancePage() {
     setDrawTime('');
   }
 
+  // Sucursales donde el socio participa, con CUALQUIERA de los dos roles:
+  // encargado (`ownerPartnerId`) o socio asignado (`assignedPartnerIds`).
+  // Es la misma unión que aplica `PartnerScopeService` en el backend para
+  // decidir qué ve un socio.
+  const partnerSalePointIds = useMemo(() => {
+    if (!partnerId) return null;
+    return (salePoints ?? [])
+      .filter(
+        (sp: SalePoint) =>
+          sp.ownerPartnerId === partnerId ||
+          sp.assignedPartnerIds.includes(partnerId),
+      )
+      .map((sp) => sp.id);
+  }, [partnerId, salePoints]);
+
+  // Ids que viajan al backend. Con socio elegido el filtro de sucursales
+  // refina DENTRO de sus sucursales; sin selección manual, van todas las
+  // suyas.
+  //
+  // El caso borde importa: un socio sin ninguna sucursal debe devolver
+  // vacío, pero `[]` significa "todas" en este endpoint. Por eso se manda
+  // el UUID nulo, que nunca es una sucursal real y hace que la
+  // intersección del backend quede vacía.
+  const effectiveSalePointIds = useMemo(() => {
+    if (partnerSalePointIds === null) {
+      return salePointIds.length > 0 ? salePointIds : undefined;
+    }
+    const scoped =
+      salePointIds.length > 0
+        ? salePointIds.filter((id) => partnerSalePointIds.includes(id))
+        : partnerSalePointIds;
+    return scoped.length > 0 ? scoped : [EMPTY_SCOPE_SENTINEL];
+  }, [partnerSalePointIds, salePointIds]);
+
+  // Lo que ofrece el selector de sucursales. Con socio elegido solo se
+  // listan las suyas: ofrecer una ajena dejaría elegir algo cuya
+  // intersección es vacía, y la tabla quedaría en blanco sin motivo
+  // visible.
+  const selectableSalePoints = useMemo(() => {
+    const all = salePoints ?? [];
+    if (partnerSalePointIds === null) return all;
+    const allowed = new Set(partnerSalePointIds);
+    return all.filter((sp) => allowed.has(sp.id));
+  }, [salePoints, partnerSalePointIds]);
+
   const rangeParams = useMemo(
     () => ({
-      salePointIds: salePointIds.length > 0 ? salePointIds : undefined,
+      salePointIds: effectiveSalePointIds,
       gameId: gameId || undefined,
       drawTime: drawTime || undefined,
       from: from ? `${from}T00:00:00-06:00` : undefined,
       to: to ? endOfDayParam(to) : undefined,
     }),
-    [salePointIds, gameId, drawTime, from, to],
+    [effectiveSalePointIds, gameId, drawTime, from, to],
   );
 
   // 600ms debounce — when the user clicks through dates quickly only ONE
@@ -119,7 +190,6 @@ export function MovementsBalancePage() {
   const sellerQuery = useSellerReport(debouncedParams);
   const sellerBalanceQuery = useSellerMovementsBalance(debouncedParams);
 
-  const { data: salePoints } = useSalePoints();
 
   const balanceRows = balanceQuery.data?.items ?? [];
   const allSellerRows = sellerQuery.data?.items ?? [];
@@ -149,7 +219,21 @@ export function MovementsBalancePage() {
       <FiltersBar
         salePointIds={salePointIds}
         onSalePointIdsChange={setSalePointIds}
-        salePoints={salePoints ?? []}
+        salePoints={selectableSalePoints}
+        showPartnerFilter={isAdmin}
+        partnerId={partnerId}
+        onPartnerChange={(id) => {
+          setPartnerId(id);
+          // Las sucursales elegidas pertenecían al socio anterior; dejarlas
+          // produciría una intersección vacía y una tabla sin filas sin
+          // explicación visible.
+          setSalePointIds([]);
+        }}
+        partners={(partnersPage?.items ?? []).map((u) => ({
+          id: u.id,
+          name: u.name,
+        }))}
+        partnerSalePointCount={partnerSalePointIds?.length ?? null}
         sellerId={sellerId}
         onSellerChange={setSellerId}
         sellers={allSellerRows.map((r) => ({
@@ -261,6 +345,11 @@ function FiltersBar({
   onToChange,
   showSalary,
   onShowSalaryChange,
+  showPartnerFilter,
+  partnerId,
+  onPartnerChange,
+  partners,
+  partnerSalePointCount,
 }: {
   salePointIds: string[];
   onSalePointIdsChange: (v: string[]) => void;
@@ -280,17 +369,48 @@ function FiltersBar({
   onToChange: (v: string) => void;
   showSalary: boolean;
   onShowSalaryChange: (v: boolean) => void;
+  showPartnerFilter: boolean;
+  partnerId: string;
+  onPartnerChange: (v: string) => void;
+  partners: { id: string; name: string }[];
+  /** Cuántas sucursales tiene el socio filtrado. `null` = sin filtro. */
+  partnerSalePointCount: number | null;
 }) {
   return (
     <div className="grid gap-3 rounded-2xl border border-border bg-card p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
       {/* Fila 1: Sucursales, Vendedor, Desde, Hasta */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {showPartnerFilter && (
+          <Field label="Socio">
+            <Select
+              value={partnerId}
+              onChange={onPartnerChange}
+              leadingIcon={<Handshake className="size-4" />}
+              placeholder="Todos los socios"
+              options={[
+                { value: '', label: 'Todos los socios' },
+                ...partners.map((p) => ({ value: p.id, label: p.name })),
+              ]}
+            />
+            {partnerId !== '' && (
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                {partnerSalePointCount === 0
+                  ? 'Este socio no tiene sucursales asignadas.'
+                  : `${partnerSalePointCount} ${partnerSalePointCount === 1 ? 'sucursal' : 'sucursales'} — como encargado o socio asignado.`}
+              </p>
+            )}
+          </Field>
+        )}
         <Field label="Sucursales">
           <MultiSelect
             values={salePointIds}
             onChange={onSalePointIdsChange}
             leadingIcon={<MapPin className="size-4" />}
-            placeholder="Todas las sucursales"
+            placeholder={
+              partnerId !== ''
+                ? 'Todas las del socio'
+                : 'Todas las sucursales'
+            }
             itemLabel="sucursales"
             options={salePoints.map((sp) => ({
               value: sp.id,
